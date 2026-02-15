@@ -442,10 +442,20 @@ server.registerTool(
 
     try {
       await ensureValidToken();
-      const response = await tasks.tasklists.list();
-      const taskLists = response.data.items || [];
+      const allTaskLists: any[] = [];
+      let pageToken: string | undefined = undefined;
 
-      if (taskLists.length === 0) {
+      do {
+        const response: any = await tasks.tasklists.list({
+          maxResults: 100,
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const items = response.data.items || [];
+        allTaskLists.push(...items);
+        pageToken = response.data.nextPageToken;
+      } while (pageToken);
+
+      if (allTaskLists.length === 0) {
         return {
           content: [
             {
@@ -456,7 +466,7 @@ server.registerTool(
         };
       }
 
-      const formattedLists = taskLists.map((list) => ({
+      const formattedLists = allTaskLists.map((list) => ({
         id: list.id,
         title: list.title,
         updated: list.updated,
@@ -737,6 +747,30 @@ const listTasksSchema = z.object({
     .boolean()
     .optional()
     .describe("Whether to include deleted tasks"),
+  showAssigned: z
+    .boolean()
+    .optional()
+    .describe("Whether to include tasks assigned from Docs/Chat Spaces"),
+  dueMin: z
+    .string()
+    .optional()
+    .describe("Lower bound for due date (RFC 3339 timestamp)"),
+  dueMax: z
+    .string()
+    .optional()
+    .describe("Upper bound for due date (RFC 3339 timestamp)"),
+  completedMin: z
+    .string()
+    .optional()
+    .describe("Lower bound for completion date (RFC 3339 timestamp)"),
+  completedMax: z
+    .string()
+    .optional()
+    .describe("Upper bound for completion date (RFC 3339 timestamp)"),
+  updatedMin: z
+    .string()
+    .optional()
+    .describe("Lower bound for last modification time (RFC 3339 timestamp)"),
 });
 server.registerTool(
   "list-tasks",
@@ -760,16 +794,32 @@ server.registerTool(
 
     try {
       await ensureValidToken();
-      const response = await tasks.tasks.list({
-        tasklist: args.tasklist,
-        showCompleted: args.showCompleted ?? true,
-        showHidden: args.showHidden ?? false,
-        showDeleted: args.showDeleted ?? false,
-      });
+      const allTasks: any[] = [];
+      let pageToken: string | undefined = undefined;
 
-      const tasksResponse = response.data.items || [];
+      do {
+        const listParams: any = {
+          tasklist: args.tasklist,
+          maxResults: 100,
+          showCompleted: args.showCompleted ?? true,
+          showHidden: args.showHidden ?? false,
+          showDeleted: args.showDeleted ?? false,
+          ...(pageToken ? { pageToken } : {}),
+        };
+        if (args.showAssigned !== undefined) listParams.showAssigned = args.showAssigned;
+        if (args.dueMin) listParams.dueMin = args.dueMin;
+        if (args.dueMax) listParams.dueMax = args.dueMax;
+        if (args.completedMin) listParams.completedMin = args.completedMin;
+        if (args.completedMax) listParams.completedMax = args.completedMax;
+        if (args.updatedMin) listParams.updatedMin = args.updatedMin;
 
-      if (tasksResponse.length === 0) {
+        const response: any = await tasks.tasks.list(listParams);
+        const items = response.data.items || [];
+        allTasks.push(...items);
+        pageToken = response.data.nextPageToken;
+      } while (pageToken);
+
+      if (allTasks.length === 0) {
         return {
           content: [
             {
@@ -780,13 +830,16 @@ server.registerTool(
         };
       }
 
-      const formattedTasks = tasksResponse.map((task) => ({
+      const formattedTasks = allTasks.map((task) => ({
         id: task.id,
         title: task.title,
         status: task.status,
         due: task.due,
         notes: task.notes,
         completed: task.completed,
+        parent: task.parent,
+        position: task.position,
+        updated: task.updated,
       }));
 
       return {
@@ -873,6 +926,8 @@ const createTaskSchema = z.object({
   title: TaskTitleSchema.describe("Title of the task"),
   notes: TaskNotesSchema.describe("Notes for the task"),
   due: Rfc3339DateSchema.describe("Due date in RFC 3339 format (e.g., 2025-03-19T12:00:00Z)"),
+  parent: TaskIdSchema.optional().describe("Optional parent task ID to create as a subtask"),
+  previous: TaskIdSchema.optional().describe("Optional previous sibling task ID for positioning"),
 });
 server.registerTool(
   "create-task",
@@ -909,10 +964,14 @@ server.registerTool(
       if (args.notes) requestBody.notes = args.notes;
       if (args.due) requestBody.due = args.due;
 
-      const response = await tasks.tasks.insert({
+      const insertParams: any = {
         tasklist: args.tasklist,
         requestBody,
-      });
+      };
+      if (args.parent) insertParams.parent = args.parent;
+      if (args.previous) insertParams.previous = args.previous;
+
+      const response = await tasks.tasks.insert(insertParams);
 
       return {
         content: [
@@ -1159,6 +1218,7 @@ server.registerTool(
 const moveTaskSchema = z.object({
   tasklist: TaskListIdSchema.describe("Task list ID"),
   task: TaskIdSchema.describe("Task ID to move"),
+  destinationTasklist: TaskListIdSchema.optional().describe("Optional destination task list ID for cross-list moves"),
   parent: TaskIdSchema.optional().describe("Optional new parent task ID"),
   previous: TaskIdSchema
     .optional()
@@ -1189,6 +1249,7 @@ server.registerTool(
       const moveParams: {
         tasklist: string;
         task: string;
+        destinationTasklist?: string;
         parent?: string;
         previous?: string;
       } = {
@@ -1196,6 +1257,7 @@ server.registerTool(
         task: args.task,
       };
 
+      if (args.destinationTasklist !== undefined) moveParams.destinationTasklist = args.destinationTasklist;
       if (args.parent !== undefined) moveParams.parent = args.parent;
       if (args.previous !== undefined) moveParams.previous = args.previous;
 
